@@ -1,0 +1,56 @@
+@startuml 03-components
+!define RELATIVE_INCLUDE "."
+!include C4_Component.puml
+skinparam defaultFontName "DejaVu Sans"
+AddElementTag("impl", $bgColor="#F4A261", $fontColor="#000000", $borderColor="#C1121F", $legendText="Реализовано в коде ЛР №3")
+AddElementTag("stub", $bgColor="#FFE066", $fontColor="#000000", $borderColor="#C1121F", $legendText="Реализовано заглушкой (порт + LoggingClient)")
+LAYOUT_WITH_LEGEND()
+title Диаграмма компонентов (C4-L3): API Service\nОранжевым выделены компоненты среза UC-01 (реализованы в коде), жёлтым — заглушка; номера как в таблице отчёта
+
+Person(user, "Пользователь", "Ставит задания, следит за ходом, подтверждает действия")
+Person(admin, "Администратор", "Квоты, политики, доступ и аудит")
+Container(orch, "Agent Orchestrator", "Container: Service, Python, asyncio", "Workflow экспериментов")
+ContainerDb(db, "Metadata DB", "Container: Database, PostgreSQL 16", "Метаданные и аудит")
+System_Ext(oidc, "Корпоративный OIDC-провайдер", "Аутентификация")
+System_Ext(s3, "Объектное хранилище", "S3")
+System_Ext(obs, "Платформа наблюдаемости", "Метрики, логи, трейсы")
+
+Container_Boundary(api, "API Service [Container: API] Python 3.12, FastAPI") {
+  Component(ctrl, "[1] API Controllers", "Component: FastAPI Routers", "REST/gRPC, схемы запросов. FR-07, FR-14, FR-21, FR-23", $tags="impl")
+  Component(auth, "[2] Auth & RBAC Guard", "Component: FastAPI middleware, OIDC client", "Проверка JWT и ролей. FR-12", $tags="impl")
+  Component(exp, "[3] Experiment Service", "Component: Python (Application Service)", "Приём, клонирование, остановка, повтор, статус. FR-01, FR-06, FR-07, FR-09, FR-21", $tags="impl")
+  Component(val, "[4] Validation Service", "Component: Python (Domain Service)", "Схема, архитектура MLP, датасет, квоты. FR-02", $tags="impl")
+  Component(appr, "Approval Service", "Component: Python (Application Service)", "Решения approve/reject. FR-13")
+  Component(ver, "[5] Versioning Service", "Component: Python (Domain Service)", "Версии конфигураций. FR-10", $tags="impl")
+  Component(rep, "Report & Export Service", "Component: Python (Application Service)", "Отчёты, JSON/Markdown/MLflow. FR-08, FR-18")
+  Component(adm, "Admin Config Service", "Component: Python (Application Service)", "Квоты, политики, пороги, интеграции, секреты. FR-25")
+  Component(repo, "[6] Experiment Repository", "Component: SQLAlchemy (Repository)", "Доступ к метаданным. Хранение FR-10", $tags="impl")
+  Component(oc, "[8] Orchestrator Client", "Component: gRPC client (Integration)", "Команды оркестратору. FR-03", $tags="stub")
+  Component(audit, "[7] Audit Logger", "Component: Python, transactional outbox", "Неизменяемый журнал аудита. FR-22", $tags="impl")
+}
+
+Rel(user, ctrl, "Вызывает API: задания, статус, отчёты, подтверждения", "HTTPS/REST, gRPC, SDK")
+Rel(admin, ctrl, "Вызывает админ-API: квоты, политики, аудит", "HTTPS/REST, gRPC")
+Rel(ctrl, auth, "Проверяет доступ", "in-process call")
+Rel(auth, oidc, "Проверяет токен, получает роли", "HTTPS/OIDC")
+Rel(auth, exp, "Передаёт авторизованный запрос", "in-process call")
+Rel(auth, appr, "Передаёт решение approve/reject", "in-process call")
+Rel(auth, adm, "Передаёт админ-запрос", "in-process call")
+Rel(exp, val, "Валидирует задание", "in-process call")
+Rel(exp, ver, "Версионирует конфигурацию", "in-process call")
+Rel(exp, rep, "Запрашивает отчёт", "in-process call")
+Rel(exp, oc, "Запускает, останавливает эксперимент", "in-process call")
+Rel(appr, oc, "Передаёт решение по подтверждению", "in-process call")
+Rel(exp, repo, "Сохраняет эксперимент", "in-process call")
+Rel(ver, repo, "Сохраняет версии", "in-process call")
+Rel(appr, repo, "Сохраняет решения", "in-process call")
+Rel(adm, repo, "Сохраняет квоты и политики", "in-process call")
+Rel(exp, audit, "Фиксирует действия", "in-process call")
+Rel(appr, audit, "Фиксирует решения", "in-process call")
+Rel(adm, audit, "Фиксирует изменения настроек", "in-process call")
+Rel(audit, repo, "Пишет записи аудита", "in-process call")
+Rel(repo, db, "Читает и пишет", "SQL")
+Rel(oc, orch, "Команды", "gRPC")
+Rel(ctrl, obs, "Экспортирует трейсы и метрики запросов", "OTLP")
+Rel(rep, s3, "Читает артефакты", "HTTPS/S3")
+@enduml

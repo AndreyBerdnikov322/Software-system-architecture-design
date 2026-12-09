@@ -1,0 +1,116 @@
+@startuml sequence
+skinparam defaultFontName "DejaVu Sans"
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+skinparam ParticipantPadding 12
+title UC-01 «Отправить задание на обучение» [FR-01, FR-02]: сквозной сценарий внутри API Service
+
+actor "Пользователь\n(SDK / HTTP-клиент)" as U
+participant "[1] API Controllers\nsubmit_experiment" as C
+participant "[2] Auth & RBAC Guard\nAuthGuard" as G
+participant "[3] Experiment Service\nExperimentService" as S
+participant "[4] Validation Service\nValidationService" as V
+participant "[5] Versioning Service\nConfigVersioning" as VER
+participant "[6] Experiment Repository\nSql*-адаптеры" as R
+database "Metadata DB\nPostgreSQL" as DB
+participant "[7] Audit Logger\nAuditLogger" as A
+participant "[8] Orchestrator Client\nOrchestratorClient" as O
+participant "Agent Orchestrator" as ORCH
+
+U -> C : POST /experiments\n(Authorization: Bearer <jwt>, body: ExperimentRequest)
+activate C
+C -> G : authenticate(authorization: str) : Principal
+activate G
+G -> G : TokenVerifier.verify(token: str) : Principal
+alt токен отсутствует, просрочен или подпись неверна
+  G --> C : InvalidToken
+  C --> U : 401 {error: "unauthorized"}
+else токен корректен
+  G --> C : Principal(subject, role)
+end
+C -> G : require(principal: Principal, Role.USER) : Principal
+alt роль не Пользователь
+  G --> C : Forbidden
+  C --> U : 403 {error: "forbidden"}
+else роль разрешена
+  G --> C : Principal
+end
+deactivate G
+
+C -> C : body.to_domain() : ExperimentConfig
+C -> S : submit(principal: Principal, config: ExperimentConfig) : Experiment
+activate S
+S -> R : ensure(principal: Principal) : owner_id
+R -> DB : SELECT / INSERT users (oidc_subject, role)
+DB --> R : users.id
+R --> S : owner_id
+S -> V : validate(config: ExperimentConfig, owner_id: int) : ValidationReport
+activate V
+V -> R : DatasetCatalog.exists(dataset_id: int) : bool
+R -> DB : SELECT datasets WHERE id = :dataset_id
+DB --> R : row | null
+R --> V : bool
+V -> R : QuotaProvider.max_active_experiments(owner_id) : int
+R -> DB : SELECT quotas WHERE user_id = :owner_id
+DB --> R : limit | default
+R --> V : int
+V -> R : ActiveExperimentCounter.count_active(owner_id) : int
+R -> DB : SELECT count(*) FROM experiments WHERE owner_id AND status IN (accepted, running)
+DB --> R : n
+R --> V : int
+V --> S : ValidationReport(invalid: list[Issue], rejected: list[Issue])
+deactivate V
+
+alt report.invalid не пуст (схема, архитектура, гиперпараметры, метрики, лимиты)
+  S -> A : record(owner_id, "experiment.submit", "experiment:-", "invalid", details)
+  A -> R : AuditTrail.append(actor_id, action, target, outcome, details, created_at)
+  R -> DB : INSERT audit_log
+  S -> R : commit()
+  R -> DB : COMMIT
+  S --> C : ValidationFailed(issues)
+  C --> U : 422 {error: "validation_failed", issues: [{field, code, message}]}
+else report.rejected не пуст (датасет недоступен либо превышена квота)
+  S -> VER : fingerprint(config: ExperimentConfig) : str
+  VER --> S : config_version
+  S -> R : add(experiment: Experiment[status=rejected]) : Experiment
+  R -> DB : INSERT experiment_configs (если версии ещё нет), INSERT experiments
+  DB --> R : experiments.id
+  R --> S : Experiment(id)
+  S -> A : record(owner_id, "experiment.submit", "experiment:{id}", "rejected", details)
+  A -> R : AuditTrail.append(...)
+  R -> DB : INSERT audit_log
+  S -> R : commit()
+  R -> DB : COMMIT
+  S --> C : ExperimentRejected(experiment_id, issues)
+  C --> U : 409 {error: "experiment_rejected", experiment_id, issues}
+else задание корректно
+  S -> VER : fingerprint(config: ExperimentConfig) : str
+  VER --> S : config_version
+  S -> R : add(experiment: Experiment[status=accepted]) : Experiment
+  R -> DB : INSERT experiment_configs (если версии ещё нет), INSERT experiments
+  DB --> R : experiments.id
+  R --> S : Experiment(id)
+  S -> A : record(owner_id, "experiment.submit", "experiment:{id}", "accepted", details)
+  A -> R : AuditTrail.append(...)
+  R -> DB : INSERT audit_log
+  S -> R : commit()
+  R -> DB : COMMIT
+  S -> O : start(experiment_id: int) : None
+  activate O
+  O -> ORCH : StartExperiment(experiment_id) [gRPC]
+  alt оркестратор недоступен
+    ORCH --> O : ошибка соединения
+    O --> S : OrchestratorUnavailable
+    S --> C : OrchestratorUnavailable
+    C --> U : 503 {error: "orchestrator_unavailable"}\n(эксперимент остаётся в статусе accepted)
+  else команда принята
+    ORCH --> O : ack
+    O --> S : None
+    deactivate O
+    S --> C : Experiment(id, status=accepted, config_version)
+    C --> U : 201 {id, status: "accepted", config_version}
+  end
+end
+deactivate S
+deactivate C
+@enduml
