@@ -1,0 +1,63 @@
+@startuml 02-containers
+!define RELATIVE_INCLUDE "."
+!include C4_Container.puml
+skinparam defaultFontName "DejaVu Sans"
+AddElementTag("impl", $bgColor="#F4A261", $fontColor="#000000", $borderColor="#C1121F", $legendText="Реализовано в коде ЛР №3")
+AddElementTag("stub", $bgColor="#FFE066", $fontColor="#000000", $borderColor="#C1121F", $legendText="Реализовано заглушкой (порт + LoggingClient)")
+LAYOUT_WITH_LEGEND()
+title Диаграмма контейнеров (C4-L2)\nОранжевым выделены API Service и Metadata DB (код ЛР №3), жёлтым — Agent Orchestrator (заглушка порта)
+
+Person(user, "Пользователь", "Ставит задания, следит за ходом, подтверждает критические действия")
+Person(admin, "Администратор", "Развёртывание, квоты, политики, доступ и аудит")
+
+System_Boundary(sys, "Автономный агент ML-экспериментов (MLP)") {
+  Container(api, "API Service", "Container: API, Python 3.12, FastAPI", "REST/gRPC API и SDK: валидация, эксперименты, подтверждения, отчёты, админ-настройки", $tags="impl")
+  Container(orch, "Agent Orchestrator", "Container: Service, Python 3.12, asyncio", "Планирование, durable workflow, квоты, approval gate, повторы, уведомления", $tags="stub")
+  Container(skill, "Skill Executor", "Container: Service, Python 3.12, plugin runtime", "Навыки: данные, HPO, тестирование, отчёт; запуск training jobs, кэш")
+  Container(worker, "Training Worker", "Container: Worker, PyTorch 2.x, CUDA (ephemeral)", "Обучение и тестирование MLP в изолированном контейнере на GPU")
+  Container(rag, "RAG Service", "Container: Service, Python 3.12, FastAPI", "Индексация и поиск по документации, логам, лучшим практикам")
+  ContainerQueue(bus, "Event Bus", "Container: Queue, RabbitMQ 3.13", "События шагов, метрики, очередь задач")
+  ContainerDb(db, "Metadata DB", "Container: Database, PostgreSQL 16 + pgvector", "Эксперименты, версии, аудит, эмбеддинги RAG", $tags="impl")
+  ContainerDb(cache, "Cache", "Container: Cache, Redis 7", "Кэш операций и счётчики квот")
+}
+
+System_Ext(oidc, "Корпоративный OIDC-провайдер", "Аутентификация")
+System_Ext(s3, "Объектное хранилище", "S3: датасеты, чекпоинты, артефакты")
+System_Ext(notify, "Шлюз уведомлений", "Email и webhooks")
+System_Ext(gpu, "GPU-кластер", "Kubernetes, GPU-ноды")
+System_Ext(llm, "Внутренний LLM-сервис", "LLM в контуре центра")
+System_Ext(obs, "Платформа наблюдаемости", "Метрики, логи, трейсы")
+
+Rel(user, api, "Ставит задания, получает статус и отчёты, подтверждает действия", "HTTPS/REST, gRPC, SDK")
+Rel(admin, api, "Настраивает квоты, политики, доступ; читает аудит", "HTTPS/REST, gRPC")
+Rel(api, oidc, "Проверяет JWT и роли", "HTTPS/OIDC")
+Rel(api, orch, "Команды: старт, остановка, подтверждение", "gRPC")
+Rel(api, db, "Читает и пишет эксперименты, версии, аудит", "SQL")
+Rel(api, s3, "Отдаёт отчёты и артефакты", "HTTPS/S3")
+
+Rel(orch, db, "Сохраняет состояние workflow и чекпоинты", "SQL")
+Rel(orch, cache, "Проверяет и обновляет счётчики квот", "Redis protocol")
+Rel(orch, skill, "Вызывает навыки шагов эксперимента", "gRPC")
+Rel(orch, bus, "Публикует события шагов, читает метрики воркера", "AMQP")
+Rel(orch, rag, "Запрашивает подсказки для гиперпараметров и диагностики", "HTTP/REST")
+Rel(orch, llm, "Запрашивает план эксперимента", "HTTPS/REST")
+Rel(orch, notify, "Отправляет уведомления и запросы подтверждения", "SMTP, HTTPS webhooks")
+
+Rel(skill, bus, "Ставит задачи обучения в очередь", "AMQP")
+Rel(skill, cache, "Читает и пишет кэш результатов", "Redis protocol")
+Rel(skill, db, "Версионирует конфигурации и результаты", "SQL")
+Rel(skill, s3, "Готовит датасеты, пишет отчёты", "HTTPS/S3")
+Rel(skill, gpu, "Создаёт training job", "HTTPS/Kubernetes API")
+
+Rel(bus, worker, "Доставляет задачи обучения", "AMQP")
+Rel(worker, bus, "Публикует метрики и логи не реже 1 раза в 30 с", "AMQP")
+Rel(worker, s3, "Читает датасет, пишет чекпоинты и веса", "HTTPS/S3")
+
+Rel(rag, db, "Хранит и ищет эмбеддинги", "SQL (pgvector)")
+Rel(rag, bus, "Получает события завершения для индексации логов", "AMQP")
+Rel(rag, llm, "Строит эмбеддинги", "HTTPS/REST")
+
+Rel(api, obs, "Экспортирует телеметрию", "OTLP")
+Rel(orch, obs, "Экспортирует телеметрию", "OTLP")
+Rel(worker, obs, "Экспортирует телеметрию", "OTLP")
+@enduml

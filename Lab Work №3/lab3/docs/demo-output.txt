@@ -1,0 +1,14 @@
+1. Корректное задание
+  HTTP 201
+  {"id": 1, "status": "accepted", "config_version": "7be06a7768030971ee6ba37467e70694f35bd2375dad77324cb93b949f971fe9"}
+
+2. Неизвестная активация
+  HTTP 422
+  {"error": "validation_failed", "issues": [{"field": "architecture.hidden_layers[0].activation", "code": "unknown_activation", "message": "Допустимые активации: gelu, relu, sigmoid, tanh"}]}
+
+3. Датасет недоступен
+  HTTP 409
+  {"error": "experiment_rejected", "experiment_id": 2, "status": "rejected", "issues": [{"field": "dataset_id", "code": "dataset_unavailable", "message": "Датасет 404 недоступен"}]}
+
+4. Без токена
+  HTTP 401

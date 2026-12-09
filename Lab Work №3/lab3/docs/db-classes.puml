@@ -1,0 +1,65 @@
+@startuml db-classes
+skinparam defaultFontName "DejaVu Sans"
+skinparam shadowing false
+hide circle
+title ERD Metadata DB (PostgreSQL 16): срез UC-01. Нотация Crow's Foot
+
+entity "users" as users {
+  * id : BIGINT <<PK>>
+  --
+  * oidc_subject : VARCHAR(255) <<UNIQUE>>
+  * role : VARCHAR(16)
+}
+entity "quotas" as quotas {
+  * user_id : BIGINT <<PK, FK>>
+  --
+  * max_active_experiments : INTEGER
+}
+entity "datasets" as datasets {
+  * id : BIGINT <<PK>>
+  --
+  * name : VARCHAR(255) <<UNIQUE>>
+  * uri : VARCHAR(1024)
+  * created_at : TIMESTAMPTZ
+}
+entity "experiment_configs" as configs {
+  * id : BIGINT <<PK>>
+  --
+  * content_hash : CHAR(64) <<UNIQUE>>
+  * payload : JSONB
+  * created_at : TIMESTAMPTZ
+}
+entity "experiments" as experiments {
+  * id : BIGINT <<PK>>
+  --
+  * owner_id : BIGINT <<FK>>
+  * dataset_id : BIGINT <<FK>>
+  * config_id : BIGINT <<FK>>
+  cloned_from_id : BIGINT <<FK, NULL>>
+  * status : VARCHAR(16)
+  reject_reason : TEXT <<NULL>>
+  * created_at : TIMESTAMPTZ
+}
+entity "audit_log" as audit {
+  * id : BIGINT <<PK>>
+  --
+  actor_id : BIGINT <<FK, NULL>>
+  * action : VARCHAR(64)
+  * target : VARCHAR(128)
+  * outcome : VARCHAR(32)
+  * details : JSONB
+  * created_at : TIMESTAMPTZ
+}
+
+users ||--o| quotas : "1 : 0..1"
+users ||--o{ experiments : "1 : 0..*"
+users |o--o{ audit : "0..1 : 0..*"
+datasets ||--o{ experiments : "1 : 0..*"
+configs ||--o{ experiments : "1 : 0..*"
+experiments |o--o{ experiments : "клон"
+
+legend bottom
+  * — обязательное поле (NOT NULL); (NULL) — необязательное; UNIQUE — уникальное
+  ||  ровно один     o|  ноль или один     o{  ноль или много
+endlegend
+@enduml
