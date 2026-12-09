@@ -1,0 +1,57 @@
+@startuml 04-components-orchestrator
+!define RELATIVE_INCLUDE "."
+!include C4_Component.puml
+skinparam defaultFontName "DejaVu Sans"
+LAYOUT_WITH_LEGEND()
+title Диаграмма компонентов (C4-L3): Agent Orchestrator
+
+Container(api, "API Service", "Container: API, FastAPI", "Команды пользователя")
+Container(skill, "Skill Executor", "Container: Service, Python", "Навыки")
+Container(rag, "RAG Service", "Container: Service, FastAPI", "Подсказки")
+ContainerQueue(bus, "Event Bus", "Container: Queue, RabbitMQ 3.13", "События и метрики")
+ContainerDb(db, "Metadata DB", "Container: Database, PostgreSQL 16", "Состояние workflow")
+ContainerDb(cache, "Cache", "Container: Cache, Redis 7", "Счётчики квот")
+System_Ext(notify, "Шлюз уведомлений", "Email, webhooks")
+System_Ext(llm, "Внутренний LLM-сервис", "LLM в контуре центра")
+System_Ext(obs, "Платформа наблюдаемости", "Метрики, логи, трейсы")
+
+Container_Boundary(orch, "Agent Orchestrator [Container: Service] Python 3.12, asyncio") {
+  Component(wf, "Experiment Workflow", "Component: asyncio state machine", "Жизненный цикл эксперимента. FR-03, FR-07, FR-21")
+  Component(plan, "Experiment Planner", "Component: Python (Domain Service)", "Шаги: подготовка, обучение, тест, отчёт. FR-03")
+  Component(pol, "Policy & Quota Guard", "Component: Python (Domain Service)", "Квоты, лимиты, пороги подтверждения. FR-05, FR-13, FR-25")
+  Component(gate, "Approval Gate", "Component: asyncio Future / DB polling", "Пауза до approve, таймаут 30 мин. FR-13")
+  Component(disp, "Skill Dispatcher", "Component: gRPC client (Integration)", "Вызов навыков. FR-04")
+  Component(retry, "Retry & Checkpoint Manager", "Component: Python (Domain Service)", "Повторы, возобновление с чекпоинта. FR-20")
+  Component(mon, "Metrics Monitor", "Component: Python, AMQP consumer", "Приём метрик, обнаружение аномалий и stalled. FR-06, FR-24")
+  Component(state, "State Repository", "Component: SQLAlchemy (Repository)", "Состояние и шаги workflow. FR-20")
+  Component(pub, "Event Publisher", "Component: RabbitMQ client (Message Publisher)", "События шагов эксперимента. FR-03, FR-04")
+  Component(ragc, "RAG Client", "Component: HTTP client (Integration)", "Подсказки агенту. FR-15")
+  Component(llmc, "LLM Client", "Component: HTTP client (Integration)", "Запросы к LLM при планировании")
+  Component(ntf, "Notification Publisher", "Component: SMTP/HTTPS client (Integration)", "Уведомления и запросы подтверждения. FR-11")
+}
+
+Rel(api, wf, "Команды: старт, остановка, подтверждение", "gRPC")
+Rel(wf, plan, "Строит план", "in-process call")
+Rel(wf, pol, "Проверяет квоты и лимиты", "in-process call")
+Rel(wf, gate, "Ждёт подтверждения", "in-process call")
+Rel(wf, disp, "Запускает шаг", "in-process call")
+Rel(wf, retry, "Повтор или возобновление", "in-process call")
+Rel(wf, pub, "Публикует событие шага", "in-process call")
+Rel(wf, ntf, "Просит уведомить", "in-process call")
+Rel(mon, wf, "Останавливает при аномалии", "in-process call")
+Rel(plan, ragc, "Запрашивает подсказки", "in-process call")
+Rel(plan, llmc, "Запрашивает план", "in-process call")
+Rel(gate, ntf, "Запрашивает подтверждение", "in-process call")
+Rel(wf, state, "Сохраняет состояние", "in-process call")
+Rel(retry, state, "Читает чекпоинты", "in-process call")
+Rel(gate, state, "Читает решение", "DB polling")
+Rel(state, db, "Читает и пишет", "SQL")
+Rel(pol, cache, "Счётчики квот", "Redis protocol")
+Rel(disp, skill, "Вызывает навык", "gRPC")
+Rel(pub, bus, "Публикует события", "AMQP publish")
+Rel(bus, mon, "Доставляет метрики воркера", "AMQP consume")
+Rel(ragc, rag, "Запрашивает подсказки", "HTTP/REST")
+Rel(llmc, llm, "Запрашивает план", "HTTPS/REST")
+Rel(wf, obs, "Экспортирует метрики и трейсы workflow", "OTLP")
+Rel(ntf, notify, "Отправляет уведомления", "SMTP, HTTPS webhooks")
+@enduml
